@@ -38,3 +38,22 @@ ditampilkan **sekali** di terminal. Atur sendiri lewat environment variable.
 - PIN disimpan ter-hash (scrypt), sesi memakai token bertanda tangan HMAC.
 - Login/daftar dibatasi percobaannya. Akun nonaktif langsung kehilangan sesi.
 - Jangan commit `data/db.json` (berisi data pengguna).
+
+## Deploy ke Vercel + Supabase (data awet, gratis)
+
+1. Supabase: buat project (region Singapore), buka **SQL Editor**, jalankan isi `supabase_setup.sql`.
+2. Supabase: **Project Settings -> API Keys**, salin **Project URL** dan **secret key** (`sb_secret_...`) atau `service_role`. Jangan pernah dimasukkan ke frontend atau GitHub.
+3. Vercel: **Settings -> Environment Variables**, isi:
+
+| Nama | Isi |
+|---|---|
+| `SUPABASE_URL` | Project URL Supabase |
+| `SUPABASE_SERVICE_KEY` | secret / service_role key |
+| `ADMIN_PASSWORD` | password admin pilihan Anda |
+| `ADMIN_EMAIL` | (opsional) email admin |
+| `TOKEN_SECRET` | (disarankan) teks acak panjang |
+
+4. Push ke GitHub, lalu **Redeploy**. Cek `https://<domain>.vercel.app/api/health`.
+
+Mode penyimpanan dipilih otomatis: jika `SUPABASE_URL` dan `SUPABASE_SERVICE_KEY` terisi, data disimpan di Supabase;
+jika tidak, memakai `data/db.json` seperti biasa.

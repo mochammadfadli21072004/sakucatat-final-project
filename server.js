@@ -48,6 +48,7 @@ function httpError(status, message) {
 }
 
 function readJsonBody(req) {
+  if (req._json !== undefined) return Promise.resolve(req._json); // sudah dibaca (mode remote/retry)
   return new Promise((resolve, reject) => {
     let data = '';
     let bytes = 0;
@@ -110,6 +111,16 @@ function createLimiter(max, windowMs) {
   };
 }
 
+function captureResponse() {
+  const cap = {
+    status: 200, headers: {}, body: '',
+    writeHead(status, headers) { cap.status = status; cap.headers = headers || {}; },
+    end(body) { cap.body = body; },
+    replay(res) { res.writeHead(cap.status, cap.headers); res.end(cap.body); }
+  };
+  return cap;
+}
+
 function createAppServer(options = {}) {
   const db = new DatabaseStore(options.dbPath, options.storeOptions || {});
   const loginByAccount = createLimiter(8, 15 * 60 * 1000);
@@ -117,7 +128,7 @@ function createAppServer(options = {}) {
   const registerByIp = createLimiter(options.registerLimit || 20, 60 * 60 * 1000);
   const adminLoginByIp = createLimiter(8, 15 * 60 * 1000);
 
-  const server = http.createServer(async (req, res) => {
+  const handle = async (req, res) => {
     const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     const reqPath = urlObj.pathname;
     const ip = clientIp(req);
@@ -284,6 +295,42 @@ function createAppServer(options = {}) {
       });
       fs.createReadStream(filePath).pipe(res);
     });
+  };
+
+  // Mode remote (Supabase): muat data -> proses -> simpan, ulangi bila ada konflik versi.
+  // Respons ditahan dulu supaya baru terkirim setelah data benar-benar tersimpan.
+  // Satu request remote diproses sekali jalan per instance (antrean), karena
+  // data & nomor versi disimpan di objek bersama. Antar instance dijaga versi.
+  let queue = Promise.resolve();
+  const runRemote = async (req, res) => {
+    try {
+      req._json = await readJsonBody(req);
+      for (let attempt = 0; attempt < 6; attempt++) {
+        await db.refresh();
+        const cap = captureResponse();
+        await handle(req, cap);
+        if (await db.flush()) return cap.replay(res);
+        await new Promise(r => setTimeout(r, 20 + Math.random() * 80 * (attempt + 1)));
+      }
+      return sendJson(res, 503, { error: 'Server sedang sibuk, coba lagi.' });
+    } catch (err) {
+      if (err.status) return sendJson(res, err.status, { error: err.message });
+      console.error('[SakuCatat] Database remote bermasalah:', err.message);
+      return sendJson(res, 503, { error: 'Database tidak dapat dihubungi. Coba lagi sebentar.' });
+    }
+  };
+  const handleRemote = (req, res) => {
+    const job = queue.then(() => runRemote(req, res));
+    queue = job.catch(() => {});
+    return job;
+  };
+
+  const server = http.createServer((req, res) => {
+    const pathname = String(req.url || '/').split('?')[0];
+    if (db.remote && pathname.startsWith('/api/') && pathname !== '/api/health') {
+      return handleRemote(req, res);
+    }
+    return handle(req, res);
   });
 
   return { server, db };
